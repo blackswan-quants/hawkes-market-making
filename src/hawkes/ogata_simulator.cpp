@@ -11,6 +11,8 @@
 #include <random>
 #include <string>
 
+#include "hawkes/exponential_kernel.hpp"
+
 namespace hawkes_market_making::hawkes
 {
     namespace
@@ -19,7 +21,7 @@ namespace hawkes_market_making::hawkes
         constexpr std::size_t kSell = 1;
 
         /// Matrices use the target intensity as the row and the source arrival as the column.
-        using PairMatrix = std::array<std::array<Decimal, 2>, 2>;
+        template <typename Value> using PairMatrix = std::array<std::array<Value, 2>, 2>;
 
         /// Report the specific invalid baseline or amplitude before generating any proposals.
         void validate_nonnegative(Decimal value, const char* name)
@@ -62,13 +64,15 @@ namespace hawkes_market_making::hawkes
             throw OgataHorizonError("Ogata simulation horizon must be finite and nonnegative");
         }
 
-        const PairMatrix amplitudes{{{parameters_.alpha_buy_buy, parameters_.alpha_buy_sell},
-                                     {parameters_.alpha_sell_buy, parameters_.alpha_sell_sell}}};
-        const PairMatrix decays{{{parameters_.beta_buy_buy, parameters_.beta_buy_sell},
-                                 {parameters_.beta_sell_buy, parameters_.beta_sell_sell}}};
+        const PairMatrix<ExponentialKernel> kernels{{
+            {{{parameters_.alpha_buy_buy, parameters_.beta_buy_buy},
+              {parameters_.alpha_buy_sell, parameters_.beta_buy_sell}}},
+            {{{parameters_.alpha_sell_buy, parameters_.beta_sell_buy},
+              {parameters_.alpha_sell_sell, parameters_.beta_sell_sell}}},
+        }};
 
         // The state suffices to evolve the intensities without scanning the event history.
-        PairMatrix excitation{};
+        PairMatrix<Decimal> excitation{};
         const auto intensities = [this, &excitation]()
         {
             return std::array<Decimal, 2>{
@@ -110,11 +114,13 @@ namespace hawkes_market_making::hawkes
             }
             time = candidate_time;
 
+            // The stored excitation already includes the jump amplitudes.
             for (std::size_t target = 0; target < excitation.size(); ++target)
             {
                 for (std::size_t source = 0; source < excitation[target].size(); ++source)
                 {
-                    excitation[target][source] *= std::exp(-decays[target][source] * waiting_time);
+                    excitation[target][source] *=
+                        kernels[target][source].decay_factor(waiting_time);
                 }
             }
 
@@ -140,7 +146,7 @@ namespace hawkes_market_making::hawkes
             // One arrival excites both target intensities through its source column.
             for (std::size_t target = 0; target < excitation.size(); ++target)
             {
-                excitation[target][source] += amplitudes[target][source];
+                excitation[target][source] += kernels[target][source].alpha;
             }
         }
 
