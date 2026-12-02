@@ -1,8 +1,12 @@
 #include "data/book_reconstructor.hpp"
 
 #include <algorithm>
-#include <map>
-#include <unordered_map>
+#include <cmath>
+#include <fstream>
+#include <stdexcept>
+
+#include "common/constants.hpp"
+#include "data/lobster_parser.hpp"
 
 namespace hawkes_market_making::data
 {
@@ -10,118 +14,245 @@ namespace hawkes_market_making::data
     namespace
     {
 
-        struct OrderRecord
+        /**
+         * @brief Convert a price to the integer LOBSTER scale.
+         * @details Rounding to the nearest integer removes the floating point noise, so two
+         * prices computed in different ways still land on the same level.
+         * @param price Price in dollars.
+         * @return Price times kPriceScale.
+         */
+        std::int64_t to_scaled(Decimal price) { return std::llround(price * kPriceScale); }
+
+        /**
+         * @brief Check two lists of levels for exact equality.
+         * @param actual Levels of the reconstructed book.
+         * @param expected Levels of the reference.
+         * @return True if they have the same length, prices and volumes.
+         */
+        bool same_levels(const std::vector<BookLevel>& actual,
+                         const std::vector<BookLevel>& expected)
         {
-            OrderSide side = OrderSide::Buy;
-            Decimal price = 0.0;
-            Quantity size = 0;
-        };
+            if (actual.size() != expected.size())
+            {
+                return false;
+            }
+            for (std::size_t i = 0; i < actual.size(); ++i)
+            {
+                if (to_scaled(actual[i].price) != to_scaled(expected[i].price) ||
+                    actual[i].volume != expected[i].volume)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
 
     } // namespace
-    // namespace
+
+    std::map<BookReconstructor::ScaledPrice, Quantity>& BookReconstructor::levels(OrderSide side)
+    {
+        return side == OrderSide::Buy ? bids_ : asks_;
+    }
+
+    void BookReconstructor::remove_volume(OrderSide side, ScaledPrice price, Quantity size)
+    {
+        std::map<ScaledPrice, Quantity>& book_side = levels(side);
+        const auto level = book_side.find(price);
+        if (level == book_side.end())
+        {
+            // Nothing to remove: the order sits on a level we never saw.
+            return;
+        }
+        level->second -= size;
+        if (level->second <= 0)
+        {
+            book_side.erase(level);
+        }
+    }
+
+    void BookReconstructor::seed(const BookSnapshot& snapshot)
+    {
+        reset();
+        for (const BookLevel& level : snapshot.bids)
+        {
+            bids_[to_scaled(level.price)] += level.volume;
+        }
+        for (const BookLevel& level : snapshot.asks)
+        {
+            asks_[to_scaled(level.price)] += level.volume;
+        }
+    }
+
+    void BookReconstructor::apply(const Event& event)
+    {
+        const ScaledPrice price = to_scaled(event.price);
+
+        switch (event.type)
+        {
+        case EventType::LimitOrder:
+        {
+            orders_[event.order_id] = Order{event.side, price, event.size};
+            levels(event.side)[price] += event.size;
+            break;
+        }
+
+        case EventType::Cancel:
+        case EventType::Trade:
+        case EventType::Deletion:
+        {
+            const auto known = orders_.find(event.order_id);
+            if (known == orders_.end())
+            {
+                // The order was submitted before the data window: LOBSTER still gives its
+                // price, side and the size that left the book, which is all we need.
+                remove_volume(event.side, price, event.size);
+                break;
+            }
+
+            Order& order = known->second;
+            // A deletion removes whatever is left; a cancel or an execution only part of it.
+            const Quantity removed =
+                event.type == EventType::Deletion ? order.size : std::min(event.size, order.size);
+            remove_volume(order.side, order.price, removed);
+            order.size -= removed;
+            if (order.size <= 0)
+            {
+                orders_.erase(known);
+            }
+            break;
+        }
+
+        case EventType::HiddenTrade:
+        case EventType::CrossTrade:
+        case EventType::TradingHalt:
+        case EventType::MarketOrder:
+        case EventType::BookUpdate:
+            // None of these changes the visible depth.
+            break;
+        }
+    }
+
+    std::optional<BookLevel> BookReconstructor::best_bid() const
+    {
+        if (bids_.empty())
+        {
+            return std::nullopt;
+        }
+        const auto& [price, volume] = *bids_.rbegin();
+        return BookLevel{static_cast<Decimal>(price) / kPriceScale, volume};
+    }
+
+    std::optional<BookLevel> BookReconstructor::best_ask() const
+    {
+        if (asks_.empty())
+        {
+            return std::nullopt;
+        }
+        const auto& [price, volume] = *asks_.begin();
+        return BookLevel{static_cast<Decimal>(price) / kPriceScale, volume};
+    }
+
+    BookSnapshot BookReconstructor::snapshot(std::size_t max_levels) const
+    {
+        const std::size_t bid_count =
+            max_levels == 0 ? bids_.size() : std::min(max_levels, bids_.size());
+        const std::size_t ask_count =
+            max_levels == 0 ? asks_.size() : std::min(max_levels, asks_.size());
+
+        BookSnapshot result;
+        result.bids.reserve(bid_count);
+        result.asks.reserve(ask_count);
+
+        // Bids from the highest price down, asks from the lowest price up.
+        for (auto it = bids_.rbegin(); result.bids.size() < bid_count; ++it)
+        {
+            result.bids.push_back(
+                BookLevel{static_cast<Decimal>(it->first) / kPriceScale, it->second});
+        }
+        for (auto it = asks_.begin(); result.asks.size() < ask_count; ++it)
+        {
+            result.asks.push_back(
+                BookLevel{static_cast<Decimal>(it->first) / kPriceScale, it->second});
+        }
+        return result;
+    }
+
+    bool BookReconstructor::matches(const BookSnapshot& reference, std::size_t depth) const
+    {
+        const BookSnapshot actual = snapshot(depth);
+        return same_levels(actual.bids, reference.bids) && same_levels(actual.asks, reference.asks);
+    }
 
     BookSnapshot BookReconstructor::reconstruct(const std::vector<Event>& events) const
     {
-        // Keep the live order state by ID so we can know which price and side an order belongs to.
-        std::unordered_map<std::int64_t, OrderRecord> orders;
-        // Aggregate visible liquidity by price level to mimic the order book's ladder structure.
-        std::map<Decimal, Quantity> bids;
-        std::map<Decimal, Quantity> asks;
-
+        BookReconstructor book;
         for (const Event& event : events)
         {
-            // The side tells us which ladder to update; the event type tells us how to adjust it.
-            auto& ladder = (event.side == OrderSide::Buy) ? bids : asks;
-
-            switch (event.type)
-            {
-
-            case EventType::LimitOrder:
-            {
-                // A new order creates a tracked live order and increments the corresponding price
-                // level.
-                orders[event.order_id] = OrderRecord{event.side, event.price, event.size};
-                ladder[event.price] += event.size;
-                break;
-            }
-
-            case EventType::Cancel:
-
-            case EventType::Trade:
-            {
-                // Partial cancellations and visible executions reduce the remaining size of a live
-                // order.
-                auto it = orders.find(event.order_id);
-                if (it == orders.end())
-                {
-                    break;
-                }
-
-                OrderRecord& order = it->second;
-                const Quantity consumed = std::min(event.size, order.size);
-                order.size -= consumed;
-
-                auto& side_ladder = (order.side == OrderSide::Buy) ? bids : asks;
-                side_ladder[order.price] -= consumed;
-                if (side_ladder[order.price] <= 0)
-                {
-                    side_ladder.erase(order.price);
-                }
-
-                if (order.size == 0)
-                {
-                    orders.erase(it);
-                }
-                break;
-            }
-
-            case EventType::Deletion:
-            {
-                // A full deletion removes the order and its entire remaining quantity from the
-                // ladder.
-                auto it = orders.find(event.order_id);
-                if (it == orders.end())
-                {
-                    break;
-                }
-
-                const OrderRecord order = it->second;
-                orders.erase(it);
-
-                auto& side_ladder = (order.side == OrderSide::Buy) ? bids : asks;
-                side_ladder[order.price] -= order.size;
-                if (side_ladder[order.price] <= 0)
-                {
-                    side_ladder.erase(order.price);
-                }
-                break;
-            }
-
-            case EventType::HiddenTrade:
-            case EventType::TradingHalt:
-            case EventType::MarketOrder:
-            case EventType::BookUpdate:
-            default:
-                break;
-            }
+            book.apply(event);
         }
-
-        // Convert the aggregated price maps into the snapshot structure used by the rest of the
-        // project.
-        BookSnapshot snapshot{};
-
-        for (auto it = asks.begin(); it != asks.end(); ++it)
-        {
-            snapshot.asks.push_back(BookLevel{it->first, it->second});
-        }
-        for (auto it = bids.rbegin(); it != bids.rend(); ++it)
-        {
-            snapshot.bids.push_back(BookLevel{it->first, it->second});
-        }
-
-        return snapshot;
+        return book.snapshot();
     }
 
-    void BookReconstructor::reset() { snapshot_ = BookSnapshot{}; }
+    void BookReconstructor::reset()
+    {
+        orders_.clear();
+        bids_.clear();
+        asks_.clear();
+    }
+
+    ValidationReport validate_against_orderbook(const std::string& message_path,
+                                                const std::string& orderbook_path)
+    {
+        std::ifstream messages(message_path);
+        std::ifstream orderbook(orderbook_path);
+        if (!messages || !orderbook)
+        {
+            throw std::invalid_argument("validate_against_orderbook: cannot open the input files");
+        }
+
+        ValidationReport report;
+        BookReconstructor book;
+        bool seeded = false;
+        std::size_t depth = 0;
+        std::size_t line_number = 0;
+        std::string message_line;
+        std::string orderbook_line;
+
+        // Read the two files side by side: line k of one belongs to line k of the other.
+        while (std::getline(messages, message_line) && std::getline(orderbook, orderbook_line))
+        {
+            ++line_number;
+            const std::optional<Event> event = LobsterParser::parse_line(message_line);
+            const std::optional<BookSnapshot> expected =
+                LobsterOrderbookParser::parse_line(orderbook_line);
+            if (!event || !expected)
+            {
+                ++report.skipped_lines;
+                continue;
+            }
+
+            if (!seeded)
+            {
+                // The first row already contains the effect of its message, so we start from
+                // it and do not apply that message.
+                book.seed(*expected);
+                depth = LobsterOrderbookParser::level_count(orderbook_line);
+                seeded = true;
+                continue;
+            }
+
+            book.apply(*event);
+            ++report.checked_rows;
+            if (!book.matches(*expected, depth))
+            {
+                ++report.mismatched_rows;
+                if (report.first_mismatch_line == 0)
+                {
+                    report.first_mismatch_line = line_number;
+                }
+            }
+        }
+        return report;
+    }
 
 } // namespace hawkes_market_making::data
