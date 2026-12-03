@@ -22,17 +22,18 @@ namespace hawkes_market_making
         Buy = 0,
         Sell = 1,
     };
-    
+
     /*
     From LOBSTR we get
     1: Submission of a new limit order
-    2: Cancellation (Partial deletion 
+    2: Cancellation (Partial deletion
         of a limit order)
     3: Deletion (Total deletion of a limit order)
-    4: Execution of a visible limit order			   	 
+    4: Execution of a visible limit order
     5: Execution of a hidden limit order
-    7: Trading halt indicator 				   
-    
+    6: Cross trade (auction trade, does not touch the visible book)
+    7: Trading halt indicator
+
     If your LOB data is different some tweaks may be in order
     */
     enum class EventType : std::uint8_t
@@ -43,6 +44,7 @@ namespace hawkes_market_making
         Deletion = 3,
         Trade = 4,
         HiddenTrade = 5,
+        CrossTrade = 6,
         TradingHalt = 7,
         BookUpdate = 8,
     };
