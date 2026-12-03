@@ -222,6 +222,7 @@ namespace
         }
     }
 
+    //Test 5
     /// Condition on the first sell and check the waiting time before any second event.
     TEST(OgataSimulatorTest, RecoversWaitingTimeAfterAcceptedSell)
     {
@@ -261,7 +262,7 @@ namespace
         }
     }
 
-    //Test 5
+    //Test 6
     /// Validate every target/source entry before drawing proposals, including at zero horizon.
     TEST(OgataSimulatorTest, RejectsInvalidInitialExcitation)
     {
@@ -287,7 +288,7 @@ namespace
         }
     }
 
-    //Test 6
+    //Test 7
     /// Individually valid carried excitations can still overflow the total proposal rate.
     TEST(OgataSimulatorTest, ReportsOverflowFromInitialExcitation)
     {
@@ -299,7 +300,7 @@ namespace
         EXPECT_THROW(simulator.simulate(1.0, 17, initial_state), OgataSimulationError);
     }
 
-    //Test 7
+    //Test 8
     /// Excitation alone cannot create the first arrival when the initial state is empty.
     TEST(OgataSimulatorTest, ReturnsEmptyPathsForZeroHorizonOrZeroBaselines)
     {
@@ -311,7 +312,7 @@ namespace
         EXPECT_TRUE(OgataSimulator{parameters}.simulate(100.0).empty());
     }
 
-    //Test 8
+    //Test 9
     /// Exercise both univariate reductions through the normal bivariate API.
     TEST(OgataSimulatorTest, CanDisableEitherSideWithParameters)
     {
@@ -333,7 +334,7 @@ namespace
         }
     }
 
-    //Test 9
+    //Test 10
     /// Test the source column in both directions against finite-horizon count expectations.
     TEST(OgataSimulatorTest, RoutesOneWayCrossExcitationUsingTheSourceColumn)
     {
@@ -412,7 +413,7 @@ namespace
         }
     }
 
-    //Test 10
+    //Test 11
     /**
      * @brief Check both Poisson count distributions through their first two moments.
      *
@@ -463,7 +464,7 @@ namespace
         }
     }
 
-    //Test 11
+    //Test 12
     /**
      * @brief Check both stationary means with four distinct decay rates.
      *
@@ -529,7 +530,7 @@ namespace
         }
     }
 
-    //Test 12
+    //Test 13
     /// Verify each model parameter independently so a missing validation cannot pass.
     TEST(OgataSimulatorTest, RejectsInvalidModelParameters)
     {
@@ -581,7 +582,7 @@ namespace
         }
     }
 
-    //Test 13
+    //Test 14
     /// A negative or non-finite horizon produces an input error that identifies the horizon.
     TEST(OgataSimulatorTest, RejectsInvalidHorizons)
     {
@@ -594,7 +595,7 @@ namespace
         }
     }
 
-    //Test 14
+    //Test 15
     /// Finite individual rates can still overflow when combined for the proposal.
     TEST(OgataSimulatorTest, ReportsNonFiniteTotalIntensity)
     {
@@ -605,7 +606,7 @@ namespace
         EXPECT_THROW(simulator.simulate(1.0), OgataSimulationError);
     }
 
-    //Test 15
+    //Test 16
     /// An excess accepted event throws, while reaching the exact budget can complete normally.
     TEST(OgataSimulatorTest, EnforcesAcceptedEventLimit)
     {
@@ -634,7 +635,7 @@ namespace
         }
     }
 
-    //Test 16
+    //Test 17
     /// An initial rejection consumes the sole proposal slot even with room for an accepted event.
     TEST(OgataSimulatorTest, CountsRejectedCandidatesAgainstProposalLimit)
     {
@@ -677,7 +678,7 @@ namespace
         }
     }
 
-    //Test 17
+    //Test 18
     /// Validate each limit before even a zero-horizon simulation can return.
     TEST(OgataSimulatorTest, RejectsInvalidSimulationLimits)
     {
@@ -703,7 +704,7 @@ namespace
         EXPECT_TRUE(simulator.simulate(0.0, 17, {}, maximum, maximum).empty());
     }
 
-    //Test 18
+    //Test 19
     /// Two finite jumps can overflow the total right after an accepted event at the horizon.
     TEST(OgataSimulatorTest, RejectsPostArrivalTotalOverflowAtHorizon)
     {
@@ -720,7 +721,7 @@ namespace
         EXPECT_THROW(simulator.simulate(first_arrival, seed), OgataSimulationError);
     }
 
-    //Test 19
+    //Test 20
     /// A jump can overflow a single excitation cell without requiring a large baseline.
     TEST(OgataSimulatorTest, RejectsPostArrivalExcitationOverflow)
     {
