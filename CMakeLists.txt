@@ -55,6 +55,7 @@ if(HMM_BUILD_TESTS)
             tests/unit/test_lobster_parser.cpp
             tests/unit/test_book_reconstructor.cpp
             tests/unit/test_avellaneda_stoikov.cpp
+            tests/unit/test_hawkes_process.cpp
             tests/unit/test_ogata_simulator.cpp
         )
         target_compile_options(hawkes_market_making_tests PRIVATE ${HMM_WARNING_FLAGS})
