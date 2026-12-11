@@ -47,18 +47,6 @@ namespace hawkes_market_making::hawkes
         using std::runtime_error::runtime_error;
     };
 
-    /**
-     * @brief Excitation carried into the simulation from prior order flow.
-     *
-     * @details Rows are target intensities and columns are source event sides.
-     * Index zero represents buys and index one represents sells.
-     */
-    struct HawkesMarkovState
-    {
-        /// Contributions to intensity at the starting time. The default represents empty history.
-        std::array<std::array<Decimal, 2>, 2> excitation{};
-    };
-
     /** @brief A numeric argument for an Ogata proposal or event limit. */
     class OgataSimulationLimit
     {
@@ -112,13 +100,15 @@ namespace hawkes_market_making::hawkes
     {
       public:
         /**
-         * @brief Validate and store the shared Hawkes parameters.
+         * @brief Construct an Ogata simulator using validated Hawkes dynamics.
          *
-         * @param parameters Baselines and excitation amplitudes must be finite
-         * and nonnegative. All four decay rates must be finite and positive.
-         * @throws OgataInputError If any of these conditions is violated.
-         * @note This is a finite-horizon simulation. Stationarity is a separate
-         * property of the model parameters.
+         * @param parameters Baseline intensities, excitation matrix, and
+         * decay-rate matrix defining the bivariate Hawkes process.
+         *
+         * @throws OgataInputError If the Hawkes parameters are invalid or
+         * the spectral radius of the branching matrix is not less than one.
+         *
+         * @note Parameter validation is delegated to HawkesProcess.
          */
         explicit OgataSimulator(HawkesParameters parameters);
 
@@ -155,6 +145,6 @@ namespace hawkes_market_making::hawkes
                                     OgataSimulationLimit max_events = 100'000) const;
 
       private:
-        HawkesParameters parameters_; ///< Validated configuration shared across calls.
+        HawkesProcess process_; ///< Validated Hawkes dynamics shared across calls.
     };
 } // namespace hawkes_market_making::hawkes

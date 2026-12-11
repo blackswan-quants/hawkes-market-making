@@ -5,35 +5,16 @@
 
 #include "hawkes/ogata_simulator.hpp"
 
-#include <array>
 #include <cmath>
 #include <iomanip>
 #include <limits>
 #include <random>
 #include <sstream>
 #include <string>
-
-#include "hawkes/exponential_kernel.hpp"
+#include <stdexcept>
 
 namespace hawkes_market_making::hawkes
 {
-    /// Baselines and excitation amplitudes may be zero.
-    static void validate_nonnegative(Decimal value, const char* name)
-    {
-        if (!std::isfinite(value) || value < 0.0)
-        {
-            throw OgataInputError(std::string(name) + " must be finite and nonnegative");
-        }
-    }
-
-    /// Each kernel must decay at a strictly positive rate.
-    static void validate_decay(Decimal value, const char* name)
-    {
-        if (!std::isfinite(value) || value <= 0.0)
-        {
-            throw OgataInputError(std::string(name) + " must be finite and positive");
-        }
-    }
 
     /// Include the limit and timestamp with enough precision to identify the candidate.
     static std::string limit_error_message(const char* name, std::size_t limit, Time candidate_time)
@@ -44,19 +25,13 @@ namespace hawkes_market_making::hawkes
         return message.str();
     }
 
-    OgataSimulator::OgataSimulator(HawkesParameters parameters) : parameters_(parameters)
+    OgataSimulator::OgataSimulator(HawkesParameters parameters)
+    try : process_(parameters)
     {
-        validate_nonnegative(parameters_.baseline_buy, "baseline_buy");
-        validate_nonnegative(parameters_.baseline_sell, "baseline_sell");
-        validate_nonnegative(parameters_.alpha_buy_buy, "alpha_buy_buy");
-        validate_nonnegative(parameters_.alpha_buy_sell, "alpha_buy_sell");
-        validate_nonnegative(parameters_.alpha_sell_buy, "alpha_sell_buy");
-        validate_nonnegative(parameters_.alpha_sell_sell, "alpha_sell_sell");
-
-        validate_decay(parameters_.beta_buy_buy, "beta_buy_buy");
-        validate_decay(parameters_.beta_buy_sell, "beta_buy_sell");
-        validate_decay(parameters_.beta_sell_buy, "beta_sell_buy");
-        validate_decay(parameters_.beta_sell_sell, "beta_sell_sell");
+    }
+    catch (const std::invalid_argument& error)
+    {
+        throw OgataInputError(error.what());
     }
 
     std::vector<Event> OgataSimulator::simulate(Time horizon, std::size_t seed,
@@ -100,33 +75,31 @@ namespace hawkes_market_making::hawkes
         constexpr std::size_t kBuy = 0;
         constexpr std::size_t kSell = 1;
 
-        // Rows are target intensities and columns are source event sides.
-        using KernelRow = std::array<ExponentialKernel, 2>;
-        using KernelMatrix = std::array<KernelRow, 2>;
-        const KernelRow buy_intensity{
-            ExponentialKernel{parameters_.alpha_buy_buy, parameters_.beta_buy_buy},
-            ExponentialKernel{parameters_.alpha_buy_sell, parameters_.beta_buy_sell},
-        };
-        const KernelRow sell_intensity{
-            ExponentialKernel{parameters_.alpha_sell_buy, parameters_.beta_sell_buy},
-            ExponentialKernel{parameters_.alpha_sell_sell, parameters_.beta_sell_sell},
-        };
-        const KernelMatrix kernels{buy_intensity, sell_intensity};
-
-        const auto intensities = [this, &excitation]()
+        // Evaluate both intensities from the simulation-local Markov state.
+        const auto intensities = [this, &excitation](Time time)
         {
-            return std::array<Decimal, 2>{
-                parameters_.baseline_buy + excitation[kBuy][kBuy] + excitation[kBuy][kSell],
-                parameters_.baseline_sell + excitation[kSell][kBuy] + excitation[kSell][kSell]};
+            return HawkesVector{
+                process_.intensity_buy(
+                    time,
+                    excitation[kBuy][kBuy],
+                    excitation[kBuy][kSell]),
+
+                process_.intensity_sell(
+                    time,
+                    excitation[kSell][kBuy],
+                    excitation[kSell][kSell])};
         };
 
-        const auto checked_total = [](const std::array<Decimal, 2>& rates)
+        const auto checked_total = [](const HawkesVector& rates)
         {
             const Decimal total = rates[kBuy] + rates[kSell];
+
             if (!std::isfinite(total))
             {
-                throw OgataSimulationError("Ogata simulation total intensity is non-finite");
+                throw OgataSimulationError(
+                    "Ogata simulation total intensity is non-finite");
             }
+
             return total;
         };
 
@@ -145,7 +118,7 @@ namespace hawkes_market_making::hawkes
         Time time = 0.0;
         // The right-hand total rate bounds the intensity between arrivals:
         // every excitation is nonnegative and decays, and the baselines are constant.
-        Decimal bound = checked_total(intensities());
+        Decimal bound = checked_total(intensities(time));
         while (time < horizon && bound > 0.0)
         {
             const Time waiting_time = unit_exponential(generator) / bound;
@@ -166,18 +139,11 @@ namespace hawkes_market_making::hawkes
             }
             time = candidate_time;
 
-            // The stored excitation already includes the jump amplitudes.
-            for (std::size_t target = 0; target < excitation.size(); ++target)
-            {
-                for (std::size_t source = 0; source < excitation[target].size(); ++source)
-                {
-                    excitation[target][source] *=
-                        kernels[target][source].decay_factor(waiting_time);
-                }
-            }
+            // Advance the external Markov state without adding an event.
+            process_.decay(initial_state, waiting_time);
 
             // Acceptance and side selection use the state just before the candidate.
-            const auto candidate_rates = intensities();
+            const auto candidate_rates = intensities(time);
             const Decimal candidate_total = checked_total(candidate_rates);
             // Nonnegative decay factors are at most one. The sums use the
             // same order before and after decay, so the check needs no tolerance.
@@ -200,20 +166,20 @@ namespace hawkes_market_making::hawkes
                     limit_error_message("max_events", max_events.count_, time));
             }
 
-            const std::size_t source =
-                uniform(generator) < candidate_rates[kBuy] / candidate_total ? kBuy : kSell;
             Event event{};
             event.time = time;
             event.type = EventType::MarketOrder;
-            event.side = source == kBuy ? OrderSide::Buy : OrderSide::Sell;
-            // One arrival excites both target intensities through its source column.
-            for (std::size_t target = 0; target < excitation.size(); ++target)
-            {
-                excitation[target][source] += kernels[target][source].alpha;
-            }
+
+            event.side =
+                uniform(generator) < candidate_rates[kBuy] / candidate_total
+                    ? OrderSide::Buy
+                    : OrderSide::Sell;
+
+            // Apply the accepted event to the external Markov state.
+            process_.update(initial_state, event.side);
             // Every contribution and baseline is nonnegative. An overflow in
             // any jump propagates to this total, including at the horizon.
-            bound = checked_total(intensities());
+            bound = checked_total(intensities(time));
             events.push_back(event);
         }
 

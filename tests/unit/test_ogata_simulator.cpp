@@ -49,11 +49,8 @@ namespace
     /// Both intensities remain at their baselines when all kernel amplitudes vanish.
     HawkesParameters poisson_parameters()
     {
-        HawkesParameters parameters;
-        parameters.alpha_buy_buy = 0.0;
-        parameters.alpha_buy_sell = 0.0;
-        parameters.alpha_sell_buy = 0.0;
-        parameters.alpha_sell_sell = 0.0;
+        HawkesParameters parameters{};
+        parameters.alpha = {};
         return parameters;
     }
 
@@ -144,12 +141,8 @@ namespace
     TEST(OgataSimulatorTest, UsesInitialExcitationForFirstProposalAndSide)
     {
         auto parameters = poisson_parameters();
-        parameters.baseline_buy = 0.0;
-        parameters.baseline_sell = 0.0;
-        parameters.beta_buy_buy = 0.35;
-        parameters.beta_buy_sell = 0.9;
-        parameters.beta_sell_buy = 2.0;
-        parameters.beta_sell_sell = 4.0;
+        parameters.mu = {0.0, 0.0};
+        parameters.beta = {{{0.35, 0.9}, {2.0, 4.0}}};
         const OgataSimulator simulator{parameters};
         const std::array<Decimal, 4> betas{0.35, 0.9, 2.0, 4.0};
         const std::array<Decimal, 4> amplitudes{1.4, 1.8, 2.2, 2.6};
@@ -189,12 +182,8 @@ namespace
     TEST(OgataSimulatorTest, DecaysACopyOfInitialExcitationBeforeAcceptance)
     {
         auto parameters = poisson_parameters();
-        parameters.baseline_buy = 0.15;
-        parameters.baseline_sell = 0.25;
-        parameters.beta_buy_buy = 0.35;
-        parameters.beta_buy_sell = 0.9;
-        parameters.beta_sell_buy = 2.0;
-        parameters.beta_sell_sell = 4.0;
+        parameters.mu = {0.15, 0.25};
+        parameters.beta = {{{0.35, 0.9}, {2.0, 4.0}}};
         HawkesMarkovState initial_state;
         initial_state.excitation[0] = {0.4, 0.6};
         initial_state.excitation[1] = {0.9, 1.1};
@@ -227,10 +216,9 @@ namespace
     TEST(OgataSimulatorTest, RecoversWaitingTimeAfterAcceptedSell)
     {
         auto parameters = poisson_parameters();
-        parameters.baseline_buy = 0.0;
-        parameters.baseline_sell = 1.0;
-        parameters.alpha_buy_sell = 1.8;
-        parameters.beta_buy_sell = 1.25;
+        parameters.mu = {0.0, 1.0};
+        parameters.alpha[0][1] = 1.8;
+        parameters.beta[0][1] = 1.25;
         const OgataSimulator simulator{parameters};
 
         constexpr Time first_arrival_cutoff = 3.0;
@@ -307,8 +295,7 @@ namespace
         EXPECT_TRUE(OgataSimulator{HawkesParameters{}}.simulate(0.0).empty());
 
         HawkesParameters parameters;
-        parameters.baseline_buy = 0.0;
-        parameters.baseline_sell = 0.0;
+        parameters.mu = {0.0, 0.0};
         EXPECT_TRUE(OgataSimulator{parameters}.simulate(100.0).empty());
     }
 
@@ -320,10 +307,9 @@ namespace
         {
             const bool buy_only = active_side == OrderSide::Buy;
             auto parameters = poisson_parameters();
-            parameters.baseline_buy = buy_only ? 2.0 : 0.0;
-            parameters.baseline_sell = buy_only ? 0.0 : 2.0;
-            parameters.alpha_buy_buy = buy_only ? 0.4 : 0.0;
-            parameters.alpha_sell_sell = buy_only ? 0.0 : 0.4;
+            parameters.mu = {buy_only ? 2.0 : 0.0, buy_only ? 0.0 : 2.0};
+            parameters.alpha[0][0] = buy_only ? 0.4 : 0.0;
+            parameters.alpha[1][1] = buy_only ? 0.0 : 0.4;
 
             const auto events = OgataSimulator{parameters}.simulate(30.0, 31);
             ASSERT_FALSE(events.empty());
@@ -357,17 +343,16 @@ namespace
             const bool buy_source = scenario.source == OrderSide::Buy;
             SCOPED_TRACE(buy_source ? "buy to sell" : "sell to buy");
             auto parameters = poisson_parameters();
-            parameters.baseline_buy = buy_source ? scenario.baseline : 0.0;
-            parameters.baseline_sell = buy_source ? 0.0 : scenario.baseline;
+            parameters.mu = {buy_source ? scenario.baseline : 0.0, buy_source ? 0.0 : scenario.baseline};
             if (buy_source)
             {
-                parameters.alpha_sell_buy = scenario.alpha;
-                parameters.beta_sell_buy = scenario.beta;
+                parameters.alpha[1][0] = scenario.alpha;
+                parameters.beta[1][0] = scenario.beta;
             }
             else
             {
-                parameters.alpha_buy_sell = scenario.alpha;
-                parameters.beta_buy_sell = scenario.beta;
+                parameters.alpha[0][1] = scenario.alpha;
+                parameters.beta[0][1] = scenario.beta;
             }
             const OgataSimulator simulator{parameters};
 
@@ -423,8 +408,7 @@ namespace
     TEST(OgataSimulatorTest, RecoversPoissonCountMomentsWithoutExcitation)
     {
         auto parameters = poisson_parameters();
-        parameters.baseline_buy = 2.0;
-        parameters.baseline_sell = 3.0;
+        parameters.mu = {2.0, 3.0};
         const OgataSimulator simulator{parameters};
         constexpr Time horizon = 4.0;
         constexpr std::size_t paths = 4096;
@@ -445,8 +429,8 @@ namespace
             }
         }
 
-        const std::array<Decimal, 2> expected{parameters.baseline_buy * horizon,
-                                              parameters.baseline_sell * horizon};
+        const std::array<Decimal, 2> expected{parameters.mu[0] * horizon,
+                                             parameters.mu[1] * horizon};
         for (std::size_t side = 0; side < expected.size(); ++side)
         {
             SCOPED_TRACE(side);
@@ -475,16 +459,9 @@ namespace
     TEST(OgataSimulatorTest, RecoversBivariateRatesWithDistinctDecayParameters)
     {
         HawkesParameters parameters;
-        parameters.baseline_buy = 1.3;
-        parameters.baseline_sell = 2.55;
-        parameters.alpha_buy_buy = 0.15;
-        parameters.alpha_buy_sell = 0.4;
-        parameters.alpha_sell_buy = 0.225;
-        parameters.alpha_sell_sell = 1.0;
-        parameters.beta_buy_buy = 0.5;
-        parameters.beta_buy_sell = 2.0;
-        parameters.beta_sell_buy = 1.5;
-        parameters.beta_sell_sell = 4.0;
+        parameters.mu = {1.3, 2.55};
+        parameters.alpha = {{{0.15, 0.4}, {0.225, 1.0}}};
+        parameters.beta = {{{0.5, 2.0}, {1.5, 4.0}}};
         const OgataSimulator simulator{parameters};
 
         constexpr Time warmup = 128.0;
@@ -531,54 +508,64 @@ namespace
     }
 
     //Test 13
-    /// Verify each model parameter independently so a missing validation cannot pass.
+    /// Verify every parameter entry and the translated Hawkes validation diagnostic.
     TEST(OgataSimulatorTest, RejectsInvalidModelParameters)
     {
-        constexpr Decimal infinity = std::numeric_limits<Decimal>::infinity();
-        constexpr Decimal nan = std::numeric_limits<Decimal>::quiet_NaN();
-        const auto expect_invalid = [](const HawkesParameters& parameters, const char* field)
-        {
-            SCOPED_TRACE(field);
-            expect_input_error([&] { (void)OgataSimulator{parameters}; }, field);
-        };
+        constexpr Decimal infinity =
+            std::numeric_limits<Decimal>::infinity();
+
+        constexpr Decimal nan =
+            std::numeric_limits<Decimal>::quiet_NaN();
 
         for (const Decimal invalid : {-1.0, infinity, nan})
         {
             SCOPED_TRACE(invalid);
-            HawkesParameters parameters;
-            parameters.baseline_buy = invalid;
-            expect_invalid(parameters, "baseline_buy");
-            parameters = {};
-            parameters.baseline_sell = invalid;
-            expect_invalid(parameters, "baseline_sell");
-            parameters = {};
-            parameters.alpha_buy_buy = invalid;
-            expect_invalid(parameters, "alpha_buy_buy");
-            parameters = {};
-            parameters.alpha_buy_sell = invalid;
-            expect_invalid(parameters, "alpha_buy_sell");
-            parameters = {};
-            parameters.alpha_sell_buy = invalid;
-            expect_invalid(parameters, "alpha_sell_buy");
-            parameters = {};
-            parameters.alpha_sell_sell = invalid;
-            expect_invalid(parameters, "alpha_sell_sell");
+
+            for (std::size_t target = 0; target < 2; ++target)
+            {
+                SCOPED_TRACE(target);
+
+                auto parameters = poisson_parameters();
+                parameters.mu[target] = invalid;
+
+                expect_input_error(
+                    [&] { (void)OgataSimulator{parameters}; },
+                    "Hawkes baseline intensities");
+
+                for (std::size_t source = 0; source < 2; ++source)
+                {
+                    SCOPED_TRACE(source);
+
+                    parameters = poisson_parameters();
+                    parameters.alpha[target][source] = invalid;
+
+                    expect_input_error(
+                        [&] { (void)OgataSimulator{parameters}; },
+                        "Hawkes excitation parameters");
+                }
+            }
         }
+
         for (const Decimal invalid : {0.0, -1.0, infinity, nan})
         {
             SCOPED_TRACE(invalid);
-            HawkesParameters parameters;
-            parameters.beta_buy_buy = invalid;
-            expect_invalid(parameters, "beta_buy_buy");
-            parameters = {};
-            parameters.beta_buy_sell = invalid;
-            expect_invalid(parameters, "beta_buy_sell");
-            parameters = {};
-            parameters.beta_sell_buy = invalid;
-            expect_invalid(parameters, "beta_sell_buy");
-            parameters = {};
-            parameters.beta_sell_sell = invalid;
-            expect_invalid(parameters, "beta_sell_sell");
+
+            for (std::size_t target = 0; target < 2; ++target)
+            {
+                SCOPED_TRACE(target);
+
+                for (std::size_t source = 0; source < 2; ++source)
+                {
+                    SCOPED_TRACE(source);
+
+                    auto parameters = poisson_parameters();
+                    parameters.beta[target][source] = invalid;
+
+                    expect_input_error(
+                        [&] { (void)OgataSimulator{parameters}; },
+                        "Hawkes decay parameters");
+                }
+            }
         }
     }
 
@@ -600,8 +587,7 @@ namespace
     TEST(OgataSimulatorTest, ReportsNonFiniteTotalIntensity)
     {
         HawkesParameters parameters;
-        parameters.baseline_buy = std::numeric_limits<Decimal>::max();
-        parameters.baseline_sell = std::numeric_limits<Decimal>::max();
+        parameters.mu = {std::numeric_limits<Decimal>::max(), std::numeric_limits<Decimal>::max()};
         const OgataSimulator simulator{parameters};
         EXPECT_THROW(simulator.simulate(1.0), OgataSimulationError);
     }
@@ -650,16 +636,15 @@ namespace
 
         auto parameters = poisson_parameters();
         // Set the first acceptance probability below the uniform draw.
-        parameters.baseline_buy = initial_bound * first_acceptance_draw / 2.0;
-        parameters.baseline_sell = 0.0;
-        parameters.beta_sell_buy = std::numeric_limits<Decimal>::max();
-        ASSERT_EQ(std::exp(-parameters.beta_sell_buy * first_proposal), 0.0);
+        parameters.mu = {initial_bound * first_acceptance_draw / 2.0, 0.0};
+        parameters.beta[1][0] = std::numeric_limits<Decimal>::max();
+        ASSERT_EQ(std::exp(-parameters.beta[1][0] * first_proposal), 0.0);
         HawkesMarkovState state;
-        state.excitation[1][0] = initial_bound - parameters.baseline_buy;
-        ASSERT_EQ(parameters.baseline_buy + state.excitation[1][0], initial_bound);
+        state.excitation[1][0] = initial_bound - parameters.mu[0];
+        ASSERT_EQ(parameters.mu[0] + state.excitation[1][0], initial_bound);
         const OgataSimulator simulator{parameters};
         // After rejection, only the buy baseline remains, so the second candidate is accepted.
-        const Time second_proposal = first_proposal + exponential(generator) / parameters.baseline_buy;
+        const Time second_proposal = first_proposal + exponential(generator) / parameters.mu[0];
         EXPECT_TRUE(simulator.simulate(first_proposal, seed, state, 1, 1).empty());
         const auto events = simulator.simulate(second_proposal, seed, state, 2, 1);
         ASSERT_EQ(events.size(), 1U);
@@ -705,43 +690,129 @@ namespace
     }
 
     //Test 19
-    /// Two finite jumps can overflow the total right after an accepted event at the horizon.
+    /// Two finite jumps can overflow the total while the model remains subcritical.
     TEST(OgataSimulatorTest, RejectsPostArrivalTotalOverflowAtHorizon)
     {
         constexpr std::size_t seed = 17;
+
+        const Decimal maximum =
+            std::numeric_limits<Decimal>::max();
+
+        const Decimal jump = maximum * 0.75;
+
         auto parameters = poisson_parameters();
-        parameters.baseline_sell = 0.0;
-        const auto reference = OgataSimulator{parameters}.simulate(10.0, seed);
+        parameters.mu = {1.0, 0.0};
+
+        const auto reference =
+            OgataSimulator{parameters}.simulate(10.0, seed);
+
         ASSERT_FALSE(reference.empty());
+
         const Time first_arrival = reference.front().time;
-        parameters.alpha_buy_buy = std::numeric_limits<Decimal>::max();
-        parameters.alpha_sell_buy = std::numeric_limits<Decimal>::max();
+
+        // The branching matrix has eigenvalues 0.75 and 0.
+        parameters.alpha[0][0] = jump;
+        parameters.alpha[1][0] = jump;
+
+        parameters.beta[0][0] = maximum;
+        parameters.beta[1][0] = maximum;
 
         const OgataSimulator simulator{parameters};
-        EXPECT_THROW(simulator.simulate(first_arrival, seed), OgataSimulationError);
+
+        EXPECT_THROW(
+            simulator.simulate(first_arrival, seed),
+            OgataSimulationError);
     }
 
     //Test 20
-    /// A jump can overflow a single excitation cell without requiring a large baseline.
+    /// A subcritical self-excitation jump can overflow a single carried excitation cell.
     TEST(OgataSimulatorTest, RejectsPostArrivalExcitationOverflow)
     {
         constexpr std::size_t seed = 17;
-        const Decimal large = std::numeric_limits<Decimal>::max() * 0.75;
-        constexpr Time horizon = std::numeric_limits<Time>::min() * 4.0;
-        auto parameters = poisson_parameters();
-        parameters.baseline_buy = large;
-        parameters.baseline_sell = 0.0;
-        const auto reference = OgataSimulator{parameters}.simulate(horizon, seed, {}, 100, 100);
-        ASSERT_FALSE(reference.empty());
-        ASSERT_LT(reference.front().time, horizon);
 
-        parameters.baseline_buy = 0.0;
-        parameters.alpha_buy_buy = large;
-        HawkesMarkovState state;
+        const Decimal maximum =
+            std::numeric_limits<Decimal>::max();
+
+        const Decimal large = maximum * 0.75;
+        const Decimal jump = maximum * 0.99;
+
+        constexpr Time horizon =
+            std::numeric_limits<Time>::min() * 4.0;
+
+        auto parameters = poisson_parameters();
+
+        parameters.mu = {0.0, 0.0};
+        parameters.beta[0][0] = maximum;
+
+        HawkesMarkovState state{};
         state.excitation[0][0] = large;
-        // On this time scale exp(-beta*lag) evaluates to one, so the event
-        // reaches the jump with both addends still large enough to overflow.
+
+        // With no jumps, the reference has the same
+        // pre-first-arrival dynamics.
+        const auto reference =
+            OgataSimulator{parameters}.simulate(horizon, seed, state);
+
+        ASSERT_FALSE(reference.empty());
+
+        const Time first_arrival = reference.front().time;
+
+        ASSERT_LT(first_arrival, horizon);
+        ASSERT_EQ(reference.front().side, OrderSide::Buy);
+
+        // Verify that the decayed excitation plus the upcoming jump
+        // exceeds max. Subtraction avoids overflowing inside the
+        // assertion itself.
+        const Decimal remaining =
+            large * std::exp(-maximum * first_arrival);
+
+        ASSERT_GT(remaining, maximum - jump);
+
+        // alpha / beta = 0.99 < 1, so construction must succeed.
+        parameters.alpha[0][0] = jump;
+
         const OgataSimulator simulator{parameters};
-        EXPECT_THROW(simulator.simulate(horizon, seed, state), OgataSimulationError);
+
+        EXPECT_THROW(
+            simulator.simulate(first_arrival, seed, state),
+            OgataSimulationError);
     }
+
+    //Test 21
+    /// Check the stability condition inherited from HawkesProcess.
+    TEST(OgataSimulatorTest, RejectsNonstationaryModelParameters)
+    {
+        auto parameters = poisson_parameters();
+
+        parameters.beta = {{
+            {1.0, 1.0},
+            {1.0, 1.0}
+        }};
+
+        parameters.alpha[0][0] = 0.99;
+
+        EXPECT_NO_THROW((void)OgataSimulator{parameters});
+
+        for (const Decimal alpha : {1.0, 1.1})
+        {
+            SCOPED_TRACE(alpha);
+
+            parameters.alpha[0][0] = alpha;
+
+            expect_input_error(
+                [&] { (void)OgataSimulator{parameters}; },
+                "Hawkes branching matrix spectral radius");
+        }
+
+        // Each entry is below one, but the coupled matrix
+        // has radius 1.2.
+        parameters.alpha = {{
+            {0.6, 0.6},
+            {0.6, 0.6}
+        }};
+
+        expect_input_error(
+            [&] { (void)OgataSimulator{parameters}; },
+            "Hawkes branching matrix spectral radius");
+    }
+
 } // namespace
